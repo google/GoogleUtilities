@@ -5,6 +5,11 @@
   and macOS but not visionOS, so the code ended without returning a value. For
   example, an app could be treated as an app extension, which skips App
   Delegate swizzling. visionOS now uses the same checks as iOS.
+- [fixed] The App Delegate proxy now works when it is requested before the app
+  has an App Delegate, such as when a SwiftUI app calls
+  `FirebaseApp.configure()` in its `App` initializer. Proxying now waits until
+  the app finishes launching. Previously, the App Delegate was never proxied.
+  (firebase/firebase-ios-sdk#10417)
 
 # 8.1.5
 - [fixed] Deliver App Delegate callbacks to delegates that handle them by
