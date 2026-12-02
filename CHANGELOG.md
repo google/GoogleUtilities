@@ -1,4 +1,4 @@
-# Unreleased
+# 8.1.6
 - [fixed] On visionOS, `GULAppEnvironmentUtil`'s `isAppExtension` (and so
   `supportsBackgroundURLSessionUploads`) and, on devices, `isFromAppStore`
   could return wrong results. Their platform checks covered iOS, tvOS, watchOS
