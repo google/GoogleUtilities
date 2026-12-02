@@ -1,4 +1,10 @@
 # Unreleased
+- [fixed] On visionOS, `GULAppEnvironmentUtil`'s `isAppExtension` (and so
+  `supportsBackgroundURLSessionUploads`) and, on devices, `isFromAppStore`
+  could return wrong results. Their platform checks covered iOS, tvOS, watchOS
+  and macOS but not visionOS, so the code ended without returning a value. For
+  example, an app could be treated as an app extension, which skips App
+  Delegate swizzling. visionOS now uses the same checks as iOS.
 - [fixed] The App Delegate proxy now works when it is requested before the app
   has an App Delegate, such as when a SwiftUI app calls
   `FirebaseApp.configure()` in its `App` initializer. Proxying now waits until
