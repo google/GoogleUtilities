@@ -309,6 +309,58 @@ static BOOL gRespondsToHandleBackgroundSession;
 @implementation GULFakeApplication
 @end
 
+#if TARGET_OS_OSX
+/** Like NSApplication, sends -applicationDidFinishLaunching: to its delegate by adding the delegate
+ *  as an observer of NSApplicationDidFinishLaunchingNotification when the delegate is set, and
+ *  removing that observer when the delegate changes.
+ */
+@interface GULFakeAppKitApplication : GULFakeApplication
+@end
+
+@implementation GULFakeAppKitApplication {
+  id<NSObject> _delegateObserver;
+}
+
+- (void)setDelegate:(id<GULApplicationDelegate>)delegate {
+  if (_delegateObserver != nil) {
+    [[NSNotificationCenter defaultCenter] removeObserver:_delegateObserver];
+    _delegateObserver = nil;
+  }
+  [super setDelegate:delegate];
+  if ([delegate respondsToSelector:@selector(applicationDidFinishLaunching:)]) {
+    __weak id<GULApplicationDelegate> weakDelegate = delegate;
+    _delegateObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:NSApplicationDidFinishLaunchingNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *notification) {
+                  [weakDelegate applicationDidFinishLaunching:notification];
+                }];
+  }
+}
+
+- (void)dealloc {
+  if (_delegateObserver != nil) {
+    [[NSNotificationCenter defaultCenter] removeObserver:_delegateObserver];
+  }
+}
+
+@end
+
+/** Records whether it received -applicationDidFinishLaunching:. */
+@interface GULDidFinishLaunchingTestAppDelegate : NSObject <GULApplicationDelegate>
+@property(nonatomic) BOOL didFinishLaunching;
+@end
+
+@implementation GULDidFinishLaunchingTestAppDelegate
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+  self.didFinishLaunching = YES;
+}
+
+@end
+#endif  // TARGET_OS_OSX
+
 static GULFakeApplication *gFakeApplication;
 
 @interface GULApplication (FakeShared)
@@ -676,6 +728,14 @@ static NSDictionary *gAppFakeInfoDictionary;
   NSNotificationName name = UIApplicationDidFinishLaunchingNotification;
 #endif  // TARGET_OS_OSX
   [[NSNotificationCenter defaultCenter] postNotificationName:name object:nil];
+#if TARGET_OS_OSX
+  // On macOS, the deferred proxying runs on the main queue after the notification is delivered.
+  XCTestExpectation *mainQueueDrained = [self expectationWithDescription:@"Main queue drained"];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [mainQueueDrained fulfill];
+  });
+  [self waitForExpectations:@[ mainQueueDrained ] timeout:1];
+#endif  // TARGET_OS_OSX
 }
 
 /** A SwiftUI app can configure Firebase in its `App` initializer, before the App Delegate is set.
@@ -759,6 +819,26 @@ static NSDictionary *gAppFakeInfoDictionary;
 
   XCTAssertTrue([realAppDelegate isMemberOfClass:[GULEmptyTestAppDelegate class]]);
 }
+
+#if TARGET_OS_OSX
+/** AppKit sends -applicationDidFinishLaunching: to the App Delegate by delivering the "did finish
+ *  launching" notification to it. Proxying resets the delegate, so if it ran while that
+ *  notification was being delivered, the delegate would miss it (firebase/firebase-ios-sdk#17291).
+ */
+- (void)testDeferredProxyDoesNotPreventApplicationDidFinishLaunching {
+  gFakeApplication = [[GULFakeAppKitApplication alloc] init];
+  [GULAppDelegateSwizzler proxyOriginalDelegateIncludingAPNSMethods];
+
+  GULDidFinishLaunchingTestAppDelegate *realAppDelegate =
+      [[GULDidFinishLaunchingTestAppDelegate alloc] init];
+  gFakeApplication.delegate = realAppDelegate;
+
+  [self postAppDidFinishLaunchingNotification];
+
+  XCTAssertTrue(realAppDelegate.didFinishLaunching);
+  XCTAssertTrue([NSStringFromClass([realAppDelegate class]) hasPrefix:@"GUL_"]);
+}
+#endif  // TARGET_OS_OSX
 #endif  // !TARGET_OS_WATCH
 
 #if SDK_HAS_USERACTIVITY

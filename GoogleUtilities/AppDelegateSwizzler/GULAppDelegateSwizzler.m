@@ -385,7 +385,7 @@ static id<NSObject> sDidFinishLaunchingObserver;
                       object:nil
                        queue:nil
                   usingBlock:^(NSNotification *notification) {
-                    [GULAppDelegateSwizzler proxyDeferredAppDelegate];
+                    [GULAppDelegateSwizzler appDidFinishLaunchingWhileProxyIsDeferred];
                   }];
       GULOSLogDebug(
           kGULLogSubsystem, kGULLoggerSwizzler, NO,
@@ -400,6 +400,24 @@ static id<NSObject> sDidFinishLaunchingObserver;
 }
 
 #if !TARGET_OS_WATCH
+/** Called when the app posts its "did finish launching" notification while proxying is deferred. */
++ (void)appDidFinishLaunchingWhileProxyIsDeferred {
+#if TARGET_OS_OSX
+  // AppKit sends -applicationDidFinishLaunching: to the App Delegate by delivering this same
+  // notification to it. The observer that calls this method was added before the App Delegate
+  // existed, so it runs first. Proxying sets the delegate to nil and back, which makes AppKit
+  // remove the delegate's observer and add it again, so the delegate would miss the notification
+  // (firebase/firebase-ios-sdk#17291). Proxy after the notification has been delivered instead.
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self proxyDeferredAppDelegate];
+  });
+#else
+  // UIKit calls -application:didFinishLaunchingWithOptions: before it posts this notification, so
+  // proxy right away, before UIKit sends other App Delegate callbacks, such as one to open a URL.
+  [self proxyDeferredAppDelegate];
+#endif  // TARGET_OS_OSX
+}
+
 /** Runs the proxying that was deferred until the app finished launching. */
 + (void)proxyDeferredAppDelegate {
   BOOL includingAPNSMethods;
