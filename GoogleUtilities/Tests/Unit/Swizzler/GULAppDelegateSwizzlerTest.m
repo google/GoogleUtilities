@@ -318,6 +318,23 @@ static BOOL gRespondsToHandleBackgroundSession;
 
 @end
 
+/** Implements a remote notification method but doesn't report it, like FlutterAppDelegate does for
+ *  some remote notification methods until a plugin handles them.
+ */
+@interface GULHidingTestAppDelegate : GULTestAppDelegate
+@end
+
+@implementation GULHidingTestAppDelegate
+
+- (BOOL)respondsToSelector:(SEL)aSelector {
+  if (aSelector == @selector(application:didRegisterForRemoteNotificationsWithDeviceToken:)) {
+    return NO;
+  }
+  return [super respondsToSelector:aSelector];
+}
+
+@end
+
 @interface GULFakeApplication : NSObject
 @property(nonatomic, strong) id<GULApplicationDelegate> delegate;
 @end
@@ -1711,6 +1728,23 @@ static NSDictionary *gAppFakeInfoDictionary;
     isCalled = interceptor.isApplicationDidRegisterForRemoteNotificationsCalled;
   });
   XCTAssertTrue(isCalled);
+}
+
+/** A method the App Delegate implements but doesn't report stays unreported. Reporting it would
+ *  make the system call the App Delegate's implementation through the proxy.
+ */
+- (void)testProxyKeepsNoForMethodsTheAppDelegateImplements {
+  GULHidingTestAppDelegate *appDelegate = [[GULHidingTestAppDelegate alloc] init];
+  SEL didRegisterSEL = @selector(application:didRegisterForRemoteNotificationsWithDeviceToken:);
+  SEL didFailSEL = @selector(application:didFailToRegisterForRemoteNotificationsWithError:);
+  XCTAssertFalse([appDelegate respondsToSelector:didRegisterSEL]);
+
+  [GULApplication sharedApplication].delegate = appDelegate;
+  [GULAppDelegateSwizzler proxyOriginalDelegateIncludingAPNSMethods];
+
+  XCTAssertTrue([NSStringFromClass([appDelegate class]) hasPrefix:@"GUL_"]);
+  XCTAssertFalse([appDelegate respondsToSelector:didRegisterSEL]);
+  XCTAssertTrue([appDelegate respondsToSelector:didFailSEL]);
 }
 
 @end

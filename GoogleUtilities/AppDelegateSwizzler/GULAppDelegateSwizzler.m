@@ -656,16 +656,6 @@ static id<NSObject> sDidFinishLaunchingObserver;
   return realImplementationBySelector[NSStringFromSelector(selector)];
 }
 
-/** Whether the App Delegate's proxy subclass implements the selector as an App Delegate method. */
-+ (BOOL)isProxiedSelector:(SEL)selector object:(id)object {
-  if (selector == NULL) {
-    return NO;
-  }
-  // The dictionary has an entry for every App Delegate method the subclass implements, including
-  // the ones the real class doesn't implement.
-  return [self originalImplementationForSelector:selector object:object] != nil;
-}
-
 // The App Delegate SwiftUI installs for UIApplicationDelegateAdaptor implements a handful of
 // selectors itself and forwards the rest to the app's own delegate. Such a delegate has no
 // implementation for the runtime to find, so the donor methods have nothing to call.
@@ -832,7 +822,7 @@ static id<NSObject> sDidFinishLaunchingObserver;
 
 #pragma mark - [Donor Methods] Overridden instance respondsToSelector: method
 
-/** Reports the App Delegate methods the proxy subclass implements, in addition to what the real App
+/** Reports the App Delegate methods the proxy subclass adds, in addition to what the real App
  *  Delegate class reports.
  *
  *  UIKit and AppKit check -respondsToSelector: before they call an optional App Delegate method.
@@ -841,6 +831,10 @@ static id<NSObject> sDidFinishLaunchingObserver;
  *  its own class or the app's delegate implement, not the ones the proxy subclass adds. Without
  *  this override, the system wouldn't call those methods, such as the remote notification ones,
  *  and interceptors wouldn't receive them.
+ *
+ *  A method the real class implements keeps the real class's answer, even if it's NO. Some App
+ *  Delegates report a method they implement only while they have something to forward it to, and
+ *  reporting YES would make the system call that implementation through the proxy.
  */
 - (BOOL)proxy_respondsToSelector:(SEL)selector {
   Class realClass = objc_getAssociatedObject(self, &kGULRealClassKey);
@@ -850,8 +844,12 @@ static id<NSObject> sDidFinishLaunchingObserver;
   SEL respondsToSelectorSEL = @selector(respondsToSelector:);
   BOOL (*realRespondsToSelector)(id, SEL, SEL) =
       (BOOL (*)(id, SEL, SEL))class_getMethodImplementation(realClass, respondsToSelectorSEL);
-  return realRespondsToSelector(self, respondsToSelectorSEL, selector) ||
-         [GULAppDelegateSwizzler isProxiedSelector:selector object:self];
+  if (realRespondsToSelector(self, respondsToSelectorSEL, selector)) {
+    return YES;
+  }
+  // Report the methods that only the proxy subclass implements.
+  return !class_respondsToSelector(realClass, selector) &&
+         class_respondsToSelector(object_getClass(self), selector);
 }
 
 #pragma mark - [Donor Methods] URL overridden handler methods
