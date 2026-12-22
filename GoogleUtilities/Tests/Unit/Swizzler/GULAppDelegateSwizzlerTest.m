@@ -302,6 +302,22 @@ static BOOL gRespondsToHandleBackgroundSession;
 
 @end
 
+/** Like the App Delegate SwiftUI installs, reports only the selectors that its own class or its
+ *  forwarding target implement. Unlike NSObject, it doesn't report the methods of a subclass that
+ *  the object's class was changed to.
+ */
+@interface GULSelectiveRespondsTestAppDelegate : GULForwardingTestAppDelegate
+@end
+
+@implementation GULSelectiveRespondsTestAppDelegate
+
+- (BOOL)respondsToSelector:(SEL)aSelector {
+  return [GULSelectiveRespondsTestAppDelegate instancesRespondToSelector:aSelector] ||
+         [self.forwardingTarget respondsToSelector:aSelector];
+}
+
+@end
+
 @interface GULFakeApplication : NSObject
 @property(nonatomic, strong) id<GULApplicationDelegate> delegate;
 @end
@@ -1629,6 +1645,72 @@ static NSDictionary *gAppFakeInfoDictionary;
                          restorationHandler:^(NSArray *restorableObjects){
                          }]);
   XCTAssertFalse(continueUserActivityResult);
+}
+
+#pragma mark - App Delegates that override respondsToSelector:
+
+/** The system checks -respondsToSelector: before it sends an optional App Delegate callback. The
+ *  App Delegate SwiftUI installs overrides -respondsToSelector: and doesn't report the methods the
+ *  proxy adds, so without the proxy's own -respondsToSelector:, interceptors would never receive
+ *  callbacks the app's delegate doesn't implement.
+ */
+- (void)testProxyReportsItsMethodsWhenAppDelegateOverridesRespondsToSelector {
+  GULApplication *application = [GULApplication sharedApplication];
+  GULSelectiveRespondsTestAppDelegate *appDelegate = [[GULSelectiveRespondsTestAppDelegate alloc]
+      initWithForwardingTarget:[[GULEmptyTestAppDelegate alloc] init]];
+  GULFakeAppDelegateInterceptor *interceptor = [[GULFakeAppDelegateInterceptor alloc] init];
+  SEL didRegisterSEL = @selector(application:didRegisterForRemoteNotificationsWithDeviceToken:);
+  SEL didFailSEL = @selector(application:didFailToRegisterForRemoteNotificationsWithError:);
+  XCTAssertFalse([appDelegate respondsToSelector:didRegisterSEL]);
+
+  [GULApplication sharedApplication].delegate = appDelegate;
+  [GULAppDelegateSwizzler proxyOriginalDelegateIncludingAPNSMethods];
+  [GULAppDelegateSwizzler registerAppDelegateInterceptor:interceptor];
+
+  XCTAssertTrue([appDelegate respondsToSelector:didRegisterSEL]);
+  XCTAssertTrue([appDelegate respondsToSelector:didFailSEL]);
+  // The App Delegate still answers for the selectors the proxy doesn't add.
+  XCTAssertTrue([appDelegate respondsToSelector:@selector(forwardingTarget)]);
+  XCTAssertFalse([appDelegate respondsToSelector:@selector(someArbitraryMethod)]);
+
+  // Send the callback the way the system does.
+  id<GULApplicationDelegate> proxiedDelegate = (id<GULApplicationDelegate>)appDelegate;
+  if ([proxiedDelegate respondsToSelector:didRegisterSEL]) {
+    [proxiedDelegate application:application
+        didRegisterForRemoteNotificationsWithDeviceToken:[NSData data]];
+  }
+  __block BOOL isCalled = NO;
+  dispatch_sync(interceptor.syncQueue, ^{
+    isCalled = interceptor.isApplicationDidRegisterForRemoteNotificationsCalled;
+  });
+  XCTAssertTrue(isCalled);
+}
+
+/** When the app's delegate implements a callback, both it and the interceptors receive it. */
+- (void)testSelectiveRespondsAppDelegateStillReceivesForwardedCallbacks {
+  GULApplication *application = [GULApplication sharedApplication];
+  GULSelectiveRespondsTestAppDelegate *appDelegate =
+      [[GULSelectiveRespondsTestAppDelegate alloc] init];
+  GULTestAppDelegate *realDelegate = (GULTestAppDelegate *)appDelegate.forwardingTarget;
+  GULFakeAppDelegateInterceptor *interceptor = [[GULFakeAppDelegateInterceptor alloc] init];
+  SEL didRegisterSEL = @selector(application:didRegisterForRemoteNotificationsWithDeviceToken:);
+
+  [GULApplication sharedApplication].delegate = appDelegate;
+  [GULAppDelegateSwizzler proxyOriginalDelegateIncludingAPNSMethods];
+  [GULAppDelegateSwizzler registerAppDelegateInterceptor:interceptor];
+
+  NSData *deviceToken = [NSData data];
+  id<GULApplicationDelegate> proxiedDelegate = (id<GULApplicationDelegate>)appDelegate;
+  XCTAssertTrue([proxiedDelegate respondsToSelector:didRegisterSEL]);
+  [proxiedDelegate application:application
+      didRegisterForRemoteNotificationsWithDeviceToken:deviceToken];
+
+  XCTAssertEqual(realDelegate.remoteNotificationsDeviceToken, deviceToken);
+  __block BOOL isCalled = NO;
+  dispatch_sync(interceptor.syncQueue, ^{
+    isCalled = interceptor.isApplicationDidRegisterForRemoteNotificationsCalled;
+  });
+  XCTAssertTrue(isCalled);
 }
 
 @end

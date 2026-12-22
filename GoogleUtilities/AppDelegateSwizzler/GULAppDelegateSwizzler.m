@@ -530,6 +530,13 @@ static id<NSObject> sDidFinishLaunchingObserver;
                                                          fromClass:[self class]
                                                            toClass:appDelegateSubClass];
 
+  // Report the methods added above even if the real class overrides -respondsToSelector:.
+  [GULAppDelegateSwizzler
+      addInstanceMethodWithDestinationSelector:@selector(respondsToSelector:)
+          withImplementationFromSourceSelector:@selector(proxy_respondsToSelector:)
+                                     fromClass:[self class]
+                                       toClass:appDelegateSubClass];
+
   // Store original implementations to a fake property of the original delegate.
   objc_setAssociatedObject(appDelegate, &kGULRealIMPBySelectorKey,
                            [realImplementationsBySelector copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -647,6 +654,16 @@ static id<NSObject> sDidFinishLaunchingObserver;
   NSDictionary *realImplementationBySelector =
       objc_getAssociatedObject(object, &kGULRealIMPBySelectorKey);
   return realImplementationBySelector[NSStringFromSelector(selector)];
+}
+
+/** Whether the App Delegate's proxy subclass implements the selector as an App Delegate method. */
++ (BOOL)isProxiedSelector:(SEL)selector object:(id)object {
+  if (selector == NULL) {
+    return NO;
+  }
+  // The dictionary has an entry for every App Delegate method the subclass implements, including
+  // the ones the real class doesn't implement.
+  return [self originalImplementationForSelector:selector object:object] != nil;
 }
 
 // The App Delegate SwiftUI installs for UIApplicationDelegateAdaptor implements a handful of
@@ -811,6 +828,30 @@ static id<NSObject> sDidFinishLaunchingObserver;
 - (NSString *)fakeDescription {
   Class realClass = objc_getAssociatedObject(self, &kGULRealClassKey);
   return [NSString stringWithFormat:@"<%@: %p>", realClass, self];
+}
+
+#pragma mark - [Donor Methods] Overridden instance respondsToSelector: method
+
+/** Reports the App Delegate methods the proxy subclass implements, in addition to what the real App
+ *  Delegate class reports.
+ *
+ *  UIKit and AppKit check -respondsToSelector: before they call an optional App Delegate method.
+ *  The App Delegate that SwiftUI installs for UIApplicationDelegateAdaptor and
+ *  NSApplicationDelegateAdaptor overrides -respondsToSelector: and reports only the methods that
+ *  its own class or the app's delegate implement, not the ones the proxy subclass adds. Without
+ *  this override, the system wouldn't call those methods, such as the remote notification ones,
+ *  and interceptors wouldn't receive them.
+ */
+- (BOOL)proxy_respondsToSelector:(SEL)selector {
+  Class realClass = objc_getAssociatedObject(self, &kGULRealClassKey);
+  if (realClass == Nil) {
+    return class_respondsToSelector(object_getClass(self), selector);
+  }
+  SEL respondsToSelectorSEL = @selector(respondsToSelector:);
+  BOOL (*realRespondsToSelector)(id, SEL, SEL) =
+      (BOOL (*)(id, SEL, SEL))class_getMethodImplementation(realClass, respondsToSelectorSEL);
+  return realRespondsToSelector(self, respondsToSelectorSEL, selector) ||
+         [GULAppDelegateSwizzler isProxiedSelector:selector object:self];
 }
 
 #pragma mark - [Donor Methods] URL overridden handler methods

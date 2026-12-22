@@ -1,3 +1,12 @@
+# Unreleased
+- [fixed] In SwiftUI apps, the App Delegate proxy now receives App Delegate
+  callbacks that the app's `UIApplicationDelegateAdaptor` or
+  `NSApplicationDelegateAdaptor` delegate doesn't implement, such as
+  `application(_:didRegisterForRemoteNotificationsWithDeviceToken:)`.
+  Previously, the system didn't send them to the proxy, so SDKs like Firebase
+  Messaging didn't get the APNs device token through it.
+  (firebase/firebase-ios-sdk#10417)
+
 # 8.1.6
 - [fixed] On visionOS, `GULAppEnvironmentUtil`'s `isAppExtension` (and so
   `supportsBackgroundURLSessionUploads`) and, on devices, `isFromAppStore`
