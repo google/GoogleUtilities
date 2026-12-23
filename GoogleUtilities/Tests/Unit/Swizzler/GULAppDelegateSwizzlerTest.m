@@ -318,8 +318,7 @@ static BOOL gRespondsToHandleBackgroundSession;
 
 @end
 
-/** Implements a remote notification method but doesn't report it, like FlutterAppDelegate does for
- *  some remote notification methods until a plugin handles them.
+/** Implements a remote notification method but overrides -respondsToSelector: to return NO for it.
  */
 @interface GULHidingTestAppDelegate : GULTestAppDelegate
 @end
@@ -331,6 +330,119 @@ static BOOL gRespondsToHandleBackgroundSession;
     return NO;
   }
   return [super respondsToSelector:aSelector];
+}
+
+@end
+
+/** Target used by GULUnconditionalForwardingTestAppDelegate. Like FlutterPluginAppLifeCycleDelegate
+ *  when no plugin handles a notification, it implements the remote notification methods without
+ *  calling the completion handler.
+ */
+@interface GULSilentRemoteNotificationTarget : NSObject <GULApplicationDelegate>
+@property(nonatomic) BOOL didRegisterCalled;
+@property(nonatomic) BOOL didReceiveCalled;
+@end
+
+@implementation GULSilentRemoteNotificationTarget
+
+- (void)application:(GULApplication *)application
+    didRegisterForRemoteNotificationsWithDeviceToken:(NSData *)deviceToken {
+  self.didRegisterCalled = YES;
+}
+
+#if TARGET_OS_IOS || TARGET_OS_TV
+- (void)application:(GULApplication *)application
+    didReceiveRemoteNotification:(NSDictionary *)userInfo
+          fetchCompletionHandler:(void (^)(UIBackgroundFetchResult))completionHandler {
+  self.didReceiveCalled = YES;
+  // Deliberately does not invoke completionHandler, matching FlutterPluginAppLifeCycleDelegate when
+  // no registered plugin handles the selector.
+}
+#endif  // TARGET_OS_IOS || TARGET_OS_TV
+
+@end
+
+/** Models FlutterAppDelegate's dynamic forwarding: does not statically implement the remote
+ *  notification methods, returns YES/NO from -respondsToSelector: depending on reportsSelector, yet
+ *  unconditionally returns its forwarding target from -forwardingTargetForSelector:.
+ */
+@interface GULUnconditionalForwardingTestAppDelegate : NSObject <GULApplicationDelegate>
+@property(nonatomic, strong) GULSilentRemoteNotificationTarget *forwardingTarget;
+@property(nonatomic) BOOL reportsSelector;
+@property(nonatomic) BOOL forwardingTargetQueried;
+@end
+
+@implementation GULUnconditionalForwardingTestAppDelegate
+
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _forwardingTarget = [[GULSilentRemoteNotificationTarget alloc] init];
+  }
+  return self;
+}
+
+- (BOOL)isDynamicSelector:(SEL)aSelector {
+  if (aSelector == @selector(application:didRegisterForRemoteNotificationsWithDeviceToken:)) {
+    return YES;
+  }
+#if TARGET_OS_IOS || TARGET_OS_TV
+  if (aSelector == @selector(application:didReceiveRemoteNotification:fetchCompletionHandler:)) {
+    return YES;
+  }
+#endif  // TARGET_OS_IOS || TARGET_OS_TV
+  return NO;
+}
+
+- (BOOL)respondsToSelector:(SEL)aSelector {
+  if ([self isDynamicSelector:aSelector]) {
+    return self.reportsSelector;
+  }
+  return [super respondsToSelector:aSelector];
+}
+
+- (id)forwardingTargetForSelector:(SEL)aSelector {
+  if ([self isDynamicSelector:aSelector]) {
+    self.forwardingTargetQueried = YES;
+    return self.forwardingTarget;
+  }
+  return [super forwardingTargetForSelector:aSelector];
+}
+
+@end
+
+/** Overrides -respondsToSelector: and counts +resolveInstanceMethod: invocations for a probe
+ *  selector, to verify that -proxy_respondsToSelector: does not trigger dynamic method resolution.
+ */
+@interface GULResolveCountingTestAppDelegate : NSObject <GULApplicationDelegate>
++ (NSInteger)resolveCountForArbitraryMethod;
++ (void)resetResolveCount;
+@end
+
+@implementation GULResolveCountingTestAppDelegate
+
+static NSInteger gResolveCountForArbitraryMethod = 0;
+
++ (NSInteger)resolveCountForArbitraryMethod {
+  return gResolveCountForArbitraryMethod;
+}
+
++ (void)resetResolveCount {
+  gResolveCountForArbitraryMethod = 0;
+}
+
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+  if (sel == @selector(someArbitraryMethod)) {
+    gResolveCountForArbitraryMethod++;
+  }
+  return [super resolveInstanceMethod:sel];
+}
+
+- (BOOL)respondsToSelector:(SEL)aSelector {
+  if (aSelector == @selector(someArbitraryMethod)) {
+    return NO;
+  }
+  return [GULResolveCountingTestAppDelegate instancesRespondToSelector:aSelector];
 }
 
 @end
@@ -1686,6 +1798,11 @@ static NSDictionary *gAppFakeInfoDictionary;
 
   XCTAssertTrue([appDelegate respondsToSelector:didRegisterSEL]);
   XCTAssertTrue([appDelegate respondsToSelector:didFailSEL]);
+#if TARGET_OS_IOS || TARGET_OS_TV
+  // application:openURL:options: is only added when the original App Delegate already responds to
+  // it, so it must stay NO here.
+  XCTAssertFalse([appDelegate respondsToSelector:@selector(application:openURL:options:)]);
+#endif  // TARGET_OS_IOS || TARGET_OS_TV
   // The App Delegate still answers for the selectors the proxy doesn't add.
   XCTAssertTrue([appDelegate respondsToSelector:@selector(forwardingTarget)]);
   XCTAssertFalse([appDelegate respondsToSelector:@selector(someArbitraryMethod)]);
@@ -1745,6 +1862,128 @@ static NSDictionary *gAppFakeInfoDictionary;
   XCTAssertTrue([NSStringFromClass([appDelegate class]) hasPrefix:@"GUL_"]);
   XCTAssertFalse([appDelegate respondsToSelector:didRegisterSEL]);
   XCTAssertTrue([appDelegate respondsToSelector:didFailSEL]);
+}
+
+/** Proxying in two steps should report only the methods added at each step. */
+- (void)testTwoStepProxyingUpdatesRespondsToSelector {
+  GULSelectiveRespondsTestAppDelegate *appDelegate = [[GULSelectiveRespondsTestAppDelegate alloc]
+      initWithForwardingTarget:[[GULEmptyTestAppDelegate alloc] init]];
+  SEL continueActivitySEL = @selector(application:continueUserActivity:restorationHandler:);
+  SEL didRegisterSEL = @selector(application:didRegisterForRemoteNotificationsWithDeviceToken:);
+  SEL didFailSEL = @selector(application:didFailToRegisterForRemoteNotificationsWithError:);
+
+  [GULApplication sharedApplication].delegate = appDelegate;
+  [GULAppDelegateSwizzler proxyOriginalDelegate];
+
+  XCTAssertTrue([appDelegate respondsToSelector:continueActivitySEL]);
+  XCTAssertFalse([appDelegate respondsToSelector:didRegisterSEL]);
+  XCTAssertFalse([appDelegate respondsToSelector:didFailSEL]);
+#if TARGET_OS_IOS || TARGET_OS_TV
+  SEL didReceiveSEL = @selector(application:didReceiveRemoteNotification:fetchCompletionHandler:);
+  XCTAssertFalse([appDelegate respondsToSelector:didReceiveSEL]);
+  XCTAssertFalse([appDelegate respondsToSelector:@selector(application:openURL:options:)]);
+#endif  // TARGET_OS_IOS || TARGET_OS_TV
+
+  [GULAppDelegateSwizzler proxyOriginalDelegateIncludingAPNSMethods];
+
+  XCTAssertTrue([appDelegate respondsToSelector:didRegisterSEL]);
+  XCTAssertTrue([appDelegate respondsToSelector:didFailSEL]);
+#if TARGET_OS_IOS || TARGET_OS_TV
+  XCTAssertTrue([appDelegate respondsToSelector:didReceiveSEL]);
+  XCTAssertFalse([appDelegate respondsToSelector:@selector(application:openURL:options:)]);
+#endif  // TARGET_OS_IOS || TARGET_OS_TV
+}
+
+/** An App Delegate like FlutterAppDelegate may return a forwarding target even when its own
+ *  -respondsToSelector: returns NO. When the proxy reports YES so interceptors can run, it must not
+ *  forward to that target (otherwise, for completion-handler callbacks, the target may never invoke
+ *  the completion handler).
+ */
+- (void)testProxyDoesNotForwardWhenRealClassRespondsNo {
+  GULApplication *application = [GULApplication sharedApplication];
+  GULUnconditionalForwardingTestAppDelegate *appDelegate =
+      [[GULUnconditionalForwardingTestAppDelegate alloc] init];
+  appDelegate.reportsSelector = NO;
+
+  GULFakeAppDelegateInterceptor *interceptor = [[GULFakeAppDelegateInterceptor alloc] init];
+#if (TARGET_OS_IOS || TARGET_OS_TV) && !TARGET_OS_MACCATALYST
+  interceptor.onDidReceiveRemoteNotificationWithCompletion =
+      ^(NSDictionary *userInfo, void (^completionHandler)(UIBackgroundFetchResult)) {
+        completionHandler(UIBackgroundFetchResultNoData);
+      };
+#endif  // (TARGET_OS_IOS || TARGET_OS_TV) && !TARGET_OS_MACCATALYST
+
+  [GULApplication sharedApplication].delegate = appDelegate;
+  [GULAppDelegateSwizzler proxyOriginalDelegateIncludingAPNSMethods];
+  [GULAppDelegateSwizzler registerAppDelegateInterceptor:interceptor];
+
+  SEL didRegisterSEL = @selector(application:didRegisterForRemoteNotificationsWithDeviceToken:);
+  XCTAssertTrue([appDelegate respondsToSelector:didRegisterSEL]);
+
+  id<GULApplicationDelegate> proxiedDelegate = (id<GULApplicationDelegate>)appDelegate;
+  [proxiedDelegate application:application
+      didRegisterForRemoteNotificationsWithDeviceToken:[NSData data]];
+
+  __block BOOL interceptorCalled = NO;
+  dispatch_sync(interceptor.syncQueue, ^{
+    interceptorCalled = interceptor.isApplicationDidRegisterForRemoteNotificationsCalled;
+  });
+  XCTAssertTrue(interceptorCalled);
+  XCTAssertFalse(appDelegate.forwardingTargetQueried);
+  XCTAssertFalse(appDelegate.forwardingTarget.didRegisterCalled);
+
+#if (TARGET_OS_IOS || TARGET_OS_TV) && !TARGET_OS_MACCATALYST
+  SEL didReceiveSEL = @selector(application:didReceiveRemoteNotification:fetchCompletionHandler:);
+  XCTAssertTrue([appDelegate respondsToSelector:didReceiveSEL]);
+
+  XCTestExpectation *completionCalled = [self expectationWithDescription:@"Completion called"];
+  [proxiedDelegate application:application
+      didReceiveRemoteNotification:@{@"test" : @"test"}
+            fetchCompletionHandler:^(UIBackgroundFetchResult result) {
+              XCTAssertEqual(result, UIBackgroundFetchResultNoData);
+              [completionCalled fulfill];
+            }];
+  [self waitForExpectations:@[ completionCalled ] timeout:1];
+  XCTAssertFalse(appDelegate.forwardingTargetQueried);
+  XCTAssertFalse(appDelegate.forwardingTarget.didReceiveCalled);
+#endif  // (TARGET_OS_IOS || TARGET_OS_TV) && !TARGET_OS_MACCATALYST
+
+  // Once the real class reports YES (e.g., a plugin registered), forwarding resumes.
+  appDelegate.reportsSelector = YES;
+  [proxiedDelegate application:application
+      didRegisterForRemoteNotificationsWithDeviceToken:[NSData data]];
+  XCTAssertTrue(appDelegate.forwardingTargetQueried);
+  XCTAssertTrue(appDelegate.forwardingTarget.didRegisterCalled);
+}
+
+/** Standard App Delegates that inherit NSObject's -respondsToSelector: and -class don't need the
+ *  proxy subclass to override -respondsToSelector:.
+ */
+- (void)testStandardAppDelegateDoesNotOverrideRespondsToSelector {
+  GULEmptyTestAppDelegate *appDelegate = [[GULEmptyTestAppDelegate alloc] init];
+  [GULApplication sharedApplication].delegate = appDelegate;
+  [GULAppDelegateSwizzler proxyOriginalDelegateIncludingAPNSMethods];
+
+  IMP delegateIMP =
+      class_getMethodImplementation(object_getClass(appDelegate), @selector(respondsToSelector:));
+  IMP nsObjectIMP = class_getMethodImplementation([NSObject class], @selector(respondsToSelector:));
+  XCTAssertEqual(delegateIMP, nsObjectIMP);
+  XCTAssertTrue([appDelegate
+      respondsToSelector:@selector(application:didRegisterForRemoteNotificationsWithDeviceToken:)]);
+  XCTAssertFalse([appDelegate respondsToSelector:@selector(someArbitraryMethod)]);
+}
+
+/** -proxy_respondsToSelector: must not trigger +resolveInstanceMethod: when checking whether the
+ *  proxy subclass added a selector.
+ */
+- (void)testProxyRespondsToSelectorDoesNotTriggerResolveInstanceMethod {
+  [GULResolveCountingTestAppDelegate resetResolveCount];
+  GULResolveCountingTestAppDelegate *appDelegate = [[GULResolveCountingTestAppDelegate alloc] init];
+  [GULApplication sharedApplication].delegate = appDelegate;
+  [GULAppDelegateSwizzler proxyOriginalDelegateIncludingAPNSMethods];
+
+  XCTAssertFalse([appDelegate respondsToSelector:@selector(someArbitraryMethod)]);
+  XCTAssertEqual([GULResolveCountingTestAppDelegate resolveCountForArbitraryMethod], 0);
 }
 
 @end
