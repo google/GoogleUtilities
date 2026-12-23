@@ -167,19 +167,66 @@ by `[GULAppDelegateSwizzler proxyOriginalDelegate]`:
 
 - (void)application:(UIApplication *)application didFailToRegisterForRemoteNotificationsWithError:(NSError *)error;
 
-- (void)application:(UIApplication *)application didReceiveRemoteNotification:(NSDictionary *)userInfo;
-
 - (void)application:(UIApplication *)application didReceiveRemoteNotification:(NSDictionary *)userInfo fetchCompletionHandler:(void (^)(UIBackgroundFetchResult result))completionHandler;
 ```
 
+Note: `application:didReceiveRemoteNotification:fetchCompletionHandler:` is
+proxied on iOS, tvOS, visionOS, and Mac Catalyst (not macOS or watchOS). On
+UIKit platforms, if an app's delegate implements only the deprecated 3-argument
+`application:didReceiveRemoteNotification:` and not the 4-argument
+`fetchCompletionHandler:` method, UIKit calls the 4-argument method on the proxy
+instead.
+
 If you need to swizzle these methods you can call
-`[GULAppDelegateSwizzler proxyOriginalDelegateIncludingAPNSMethods]`. The method can be safely
-called instead or after `[GULAppDelegateSwizzler proxyOriginalDelegate]`.
+`[GULAppDelegateSwizzler proxyOriginalDelegateIncludingAPNSMethods]`. The method
+can be safely called instead of or after
+`[GULAppDelegateSwizzler proxyOriginalDelegate]`.
+
+## SwiftUI, Forwarding App Delegates, and Deferred Proxying
+
+### Deferred Proxying
+
+If `[GULAppDelegateSwizzler proxyOriginalDelegate]` or
+`[GULAppDelegateSwizzler proxyOriginalDelegateIncludingAPNSMethods]` is called
+before `[GULAppDelegateSwizzler sharedApplication].delegate` exists—for
+example, when a SwiftUI app calls `FirebaseApp.configure()` in its `App`
+initializer—proxying is deferred until the app finishes launching
+(`UIApplicationDidFinishLaunchingNotification`, or
+`NSApplicationDidFinishLaunchingNotification` on macOS). Multiple deferred
+requests are combined so APNS methods are included if any caller requested them.
+
+### Forwarding App Delegates and Custom `-respondsToSelector:`
+
+Some frameworks install a wrapper App Delegate that overrides
+`-respondsToSelector:` and forwards optional callbacks via
+`-forwardingTargetForSelector:` rather than statically implementing them on the
+delegate class—for example, SwiftUI's App Delegate for
+`@UIApplicationDelegateAdaptor` / `@NSApplicationDelegateAdaptor`, and
+`FlutterAppDelegate`.
+
+* **Reporting proxied methods:** When the original App Delegate class overrides
+  `-respondsToSelector:` or `-class`, the proxy subclass adds its own
+  `-respondsToSelector:` implementation. It returns `YES` if the original
+  class's `-respondsToSelector:` returns `YES`, or if the proxy subclass added
+  the selector and the original class does not statically implement it. Any
+  method the original class statically implements keeps the original class's
+  answer (even if `NO`). Standard App Delegates that inherit `NSObject`'s
+  `-respondsToSelector:` and `-class` are not overridden.
+* **Delivering forwarded callbacks:** When a proxied method is invoked and the
+  original class has no static implementation for it, the proxy forwards the
+  call to `-forwardingTargetForSelector:` only if the original class's own
+  `-respondsToSelector:` returns `YES`. This delivers callbacks to the app's
+  forwarded delegate (such as a SwiftUI adaptor delegate) without calling a
+  forwarding target that isn't expecting the callback (such as
+  `FlutterAppDelegate`'s `FlutterPluginAppLifeCycleDelegate` when no plugin
+  handles a remote notification).
 
 ## Disabling App Delegate Swizzling by App Developers
 
-Sometimes app developers that consume our SDKs prefer that we do not swizzle the app delegate. We've
-added support for developers to disable any sort of app delegate swizzling that we may do, and this
-is achieved by adding the Plist flag `GoogleUtilitiesAppDelegateProxyEnabled` to `NO` (Boolean). If
-this is set, even if you call `[GULAppDelegateSwizzler proxyOriginalDelegate]`, it won't have any
+Sometimes app developers that consume our SDKs prefer that we do not swizzle the
+app delegate. Developers can disable app delegate swizzling by setting either
+`GoogleUtilitiesAppDelegateProxyEnabled` or `FirebaseAppDelegateProxyEnabled` to
+`NO` (Boolean) in their app's `Info.plist`. If either flag is set to `NO`,
+calling `[GULAppDelegateSwizzler proxyOriginalDelegate]` or
+`[GULAppDelegateSwizzler proxyOriginalDelegateIncludingAPNSMethods]` has no
 effect.
