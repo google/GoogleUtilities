@@ -1,3 +1,11 @@
+# Unreleased
+- [fixed] On macOS, the App Delegate again receives
+  `applicationDidFinishLaunching(_:)` when the App Delegate proxy is requested
+  before the app has an App Delegate, such as when a SwiftUI app calls
+  `FirebaseApp.configure()` in its `App` initializer. In 8.1.6, SwiftUI apps
+  in that case also didn't open their windows at launch.
+  (firebase/firebase-ios-sdk#17291)
+
 # 8.1.6
 - [fixed] On visionOS, `GULAppEnvironmentUtil`'s `isAppExtension` (and so
   `supportsBackgroundURLSessionUploads`) and, on devices, `isFromAppStore`
