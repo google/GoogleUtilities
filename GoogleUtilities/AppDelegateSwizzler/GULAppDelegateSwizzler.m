@@ -192,6 +192,8 @@ static BOOL sDeferredProxyRequested;
 static BOOL sDeferredProxyIncludesAPNSMethods;
 /** Observes the "did finish launching" notification while proxying is deferred. */
 static id<NSObject> sDidFinishLaunchingObserver;
+/** Incremented on test resets so in-flight deferred blocks from an earlier state are ignored. */
+static NSUInteger sDeferredProxyGeneration;
 #endif  // !TARGET_OS_WATCH
 
 #pragma mark - Public methods
@@ -402,6 +404,10 @@ static id<NSObject> sDidFinishLaunchingObserver;
 #if !TARGET_OS_WATCH
 /** Called when the app posts its "did finish launching" notification while proxying is deferred. */
 + (void)appDidFinishLaunchingWhileProxyIsDeferred {
+  NSUInteger generation;
+  @synchronized(self) {
+    generation = sDeferredProxyGeneration;
+  }
 #if TARGET_OS_OSX
   // AppKit sends -applicationDidFinishLaunching: to the App Delegate by delivering this same
   // notification to it. The observer that calls this method was added before the App Delegate
@@ -409,19 +415,22 @@ static id<NSObject> sDidFinishLaunchingObserver;
   // remove the delegate's observer and add it again, so the delegate would miss the notification
   // (firebase/firebase-ios-sdk#17291). Proxy after the notification has been delivered instead.
   dispatch_async(dispatch_get_main_queue(), ^{
-    [self proxyDeferredAppDelegate];
+    [self proxyDeferredAppDelegateForGeneration:generation];
   });
 #else
   // UIKit calls -application:didFinishLaunchingWithOptions: before it posts this notification, so
   // proxy right away, before UIKit sends other App Delegate callbacks, such as one to open a URL.
-  [self proxyDeferredAppDelegate];
+  [self proxyDeferredAppDelegateForGeneration:generation];
 #endif  // TARGET_OS_OSX
 }
 
 /** Runs the proxying that was deferred until the app finished launching. */
-+ (void)proxyDeferredAppDelegate {
++ (void)proxyDeferredAppDelegateForGeneration:(NSUInteger)generation {
   BOOL includingAPNSMethods;
   @synchronized(self) {
+    if (generation != sDeferredProxyGeneration) {
+      return;
+    }
     sAppDidFinishLaunching = YES;
     if (sDidFinishLaunchingObserver != nil) {
       [[NSNotificationCenter defaultCenter] removeObserver:sDidFinishLaunchingObserver];
@@ -1259,6 +1268,7 @@ static id<NSObject> sDidFinishLaunchingObserver;
     sAppDidFinishLaunching = NO;
     sDeferredProxyRequested = NO;
     sDeferredProxyIncludesAPNSMethods = NO;
+    sDeferredProxyGeneration++;
   }
 #endif  // !TARGET_OS_WATCH
 }

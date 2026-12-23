@@ -347,15 +347,15 @@ static BOOL gRespondsToHandleBackgroundSession;
 
 @end
 
-/** Records whether it received -applicationDidFinishLaunching:. */
+/** Records how many times it received -applicationDidFinishLaunching:. */
 @interface GULDidFinishLaunchingTestAppDelegate : NSObject <GULApplicationDelegate>
-@property(nonatomic) BOOL didFinishLaunching;
+@property(nonatomic) NSUInteger didFinishLaunchingCallCount;
 @end
 
 @implementation GULDidFinishLaunchingTestAppDelegate
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-  self.didFinishLaunching = YES;
+  self.didFinishLaunchingCallCount++;
 }
 
 @end
@@ -492,6 +492,9 @@ static NSDictionary *gAppFakeInfoDictionary;
 }
 
 - (void)tearDown {
+  // Clear delegate while sharedApplication is still swizzled so any observers on gFakeApplication
+  // (such as GULFakeAppKitApplication's notification observer) are removed deterministically.
+  gFakeApplication.delegate = nil;
   [GULAppDelegateSwizzler clearInterceptors];
   [GULAppDelegateSwizzler resetProxyOriginalDelegateOnceToken];
   Method originalMethod =
@@ -835,7 +838,38 @@ static NSDictionary *gAppFakeInfoDictionary;
 
   [self postAppDidFinishLaunchingNotification];
 
-  XCTAssertTrue(realAppDelegate.didFinishLaunching);
+  XCTAssertEqual(realAppDelegate.didFinishLaunchingCallCount, 1U);
+  XCTAssertTrue([NSStringFromClass([realAppDelegate class]) hasPrefix:@"GUL_"]);
+  XCTAssertTrue([realAppDelegate
+      respondsToSelector:@selector(application:didRegisterForRemoteNotificationsWithDeviceToken:)]);
+}
+
+/** A reset before the main-queue deferred block runs must prevent that stale block from affecting
+ *  subsequent deferred proxying.
+ */
+- (void)testResetBeforeDeferredMainQueueBlockDoesNotAffectSubsequentProxy {
+  gFakeApplication.delegate = nil;
+  [GULAppDelegateSwizzler proxyOriginalDelegate];
+  // Post without draining the main queue, then reset before the queued block executes.
+  [[NSNotificationCenter defaultCenter]
+      postNotificationName:NSApplicationDidFinishLaunchingNotification
+                    object:nil];
+  [GULAppDelegateSwizzler resetProxyOriginalDelegateOnceToken];
+
+  // Request deferred proxying in the new generation and let the stale block run.
+  [GULAppDelegateSwizzler proxyOriginalDelegate];
+  XCTestExpectation *staleBlockDrained = [self expectationWithDescription:@"Stale block drained"];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [staleBlockDrained fulfill];
+  });
+  [self waitForExpectations:@[ staleBlockDrained ] timeout:1];
+
+  // The stale block must not have marked the app as launched or removed the new observer.
+  GULEmptyTestAppDelegate *realAppDelegate = [[GULEmptyTestAppDelegate alloc] init];
+  gFakeApplication.delegate = realAppDelegate;
+  XCTAssertTrue([realAppDelegate isMemberOfClass:[GULEmptyTestAppDelegate class]]);
+
+  [self postAppDidFinishLaunchingNotification];
   XCTAssertTrue([NSStringFromClass([realAppDelegate class]) hasPrefix:@"GUL_"]);
 }
 #endif  // TARGET_OS_OSX
